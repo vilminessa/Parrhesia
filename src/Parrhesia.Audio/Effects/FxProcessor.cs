@@ -15,6 +15,7 @@ public sealed class FxProcessor
 
     private readonly CompressorState _compressorState = new();
     private readonly GateState _gateState = new();
+    private readonly DenoiseState _denoiseState;
     private FxSettings _settings;
 
     public FxProcessor(int channels, FxSettings settings)
@@ -24,12 +25,20 @@ public sealed class FxProcessor
 
         _channels = channels;
         _settings = settings;
+        _denoiseState = new DenoiseState(channels);
         _eqStates = new BiquadState[FxParamCatalog.EqBandCount][];
         for (var band = 0; band < _eqStates.Length; band++)
         {
             _eqStates[band] = new BiquadState[channels];
         }
     }
+
+    /// <summary>
+    /// Латентность текущей цепочки в сэмплах (для компенсации рёбер):
+    /// volatile-чтение снимка, 0 если денойзера в цепочке нет.
+    /// </summary>
+    public int LatencySamples =>
+        Volatile.Read(ref _settings).Denoise?.LatencySamples ?? 0;
 
     /// <summary>
     /// Подменяет настройки (UI-поток). Снимок неизменяем, состояния фильтров
@@ -56,7 +65,13 @@ public sealed class FxProcessor
             return;
         }
 
-        // 1. EQ: каждая полоса по своему состоянию на канал.
+        // 1. Денойзер (STFT) первым: чистит вход до EQ и динамики.
+        if (settings.Denoise is { } denoise)
+        {
+            _denoiseState.Process(buffer, usable, denoise);
+        }
+
+        // 2. EQ: каждая полоса по своему состоянию на канал.
         var bands = Math.Min(settings.EqBands.Length, _eqStates.Length);
         for (var band = 0; band < bands; band++)
         {
@@ -72,7 +87,7 @@ public sealed class FxProcessor
             }
         }
 
-        // 2. Компрессор, затем 3. гейт.
+        // 3. Компрессор, затем 4. гейт.
         settings.Compressor?.Process(buffer, usable, _channels, _compressorState);
         settings.Gate?.Process(buffer, usable, _channels, _gateState);
     }

@@ -23,9 +23,13 @@ public static class FxSettingsBuilder
         var compOn = IsOn(enabled, FxIds.Comp);
         var gateOn = IsOn(enabled, FxIds.Gate);
 
-        // Denoise: чип и окно в UI есть, но DSP денойзера — отдельная
-        // под-волна; в этой цепочке его нет.
-        if (!eqOn && !compOn && !gateOn)
+        // Strength 0 — полный bypass денойзера (без латентности).
+        var denoiseStrength = FxParamCatalog.Get(parameters, FxParamCatalog.DenoiseStrength);
+        var denoise = IsOn(enabled, FxIds.Denoise) && denoiseStrength > 0f
+            ? DenoiseSettings.From(denoiseStrength)
+            : null;
+
+        if (!eqOn && !compOn && !gateOn && denoise is null)
         {
             return FxSettings.Empty;
         }
@@ -64,7 +68,7 @@ public static class FxSettingsBuilder
                 FxParamCatalog.Get(parameters, FxParamCatalog.GateRelease))
             : null;
 
-        return new FxSettings(eq, compressor, gate);
+        return new FxSettings(eq, compressor, gate, denoise);
     }
 
     private static bool IsOn(IReadOnlyDictionary<string, bool> enabled, string fxId) =>

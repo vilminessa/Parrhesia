@@ -22,16 +22,23 @@ public class FxParamCatalogTests
         Assert.Equal(FxParamCatalog.EqBandCount * 3, FxParamCatalog.ForFx(FxIds.Eq).Count());
         Assert.Equal(6, FxParamCatalog.ForFx(FxIds.Comp).Count());
         Assert.Equal(4, FxParamCatalog.ForFx(FxIds.Gate).Count());
+        Assert.Single(FxParamCatalog.ForFx(FxIds.Denoise));
         Assert.Equal(
             FxParamCatalog.All.Count,
             FxParamCatalog.All.Select(d => d.Key).Distinct().Count());
     }
 
     [Fact]
-    public void Denoise_HasNoParameters_UntilDspSubWave()
+    public void Denoise_HasStrengthParameter_WithDefaultHalf()
     {
-        // Чип и окно есть, но DSP денойзера — отдельная под-волна.
-        Assert.Empty(FxParamCatalog.ForFx(FxIds.Denoise));
+        var descriptor = Assert.Single(FxParamCatalog.ForFx(FxIds.Denoise));
+        Assert.Equal(FxParamCatalog.DenoiseStrength, descriptor.Key);
+        Assert.Equal("Сила подавления", descriptor.Label);
+        Assert.Equal(0f, descriptor.Min);
+        Assert.Equal(1f, descriptor.Max);
+        Assert.Equal(0.5f, descriptor.Default);
+        Assert.Equal("%", descriptor.Unit);
+        Assert.Equal(0.5f, FxParamCatalog.Get(null, FxParamCatalog.DenoiseStrength));
     }
 
     [Fact]
@@ -80,6 +87,7 @@ public class FxParamCatalogTests
             FxParamCatalog.GateAttack,
             FxParamCatalog.GateHold,
             FxParamCatalog.GateRelease,
+            FxParamCatalog.DenoiseStrength,
         ]);
 
         return keys;

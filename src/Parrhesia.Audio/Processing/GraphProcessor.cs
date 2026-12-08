@@ -143,22 +143,28 @@ public sealed class GraphProcessor : IDisposable
     /// что RT-поток отработал после снятия цепочки (пауза перед getState/destroy).</summary>
     public long PullCount => Volatile.Read(ref _pullCount);
 
-    /// <summary>Суммарная латентность активной цепочки узла (в кадрах).</summary>
+    /// <summary>
+    /// Суммарная латентность активной цепочки узла (в кадрах): слот-плагины
+    /// плюс собственные эффекторы (денойзер STFT).
+    /// </summary>
     public int ChainLatency(Guid nodeId)
     {
-        if (!_slotChains.TryGetValue(nodeId, out var holder))
+        var total = 0;
+        if (_slotChains.TryGetValue(nodeId, out var holder))
         {
-            return 0;
+            var chain = holder.Plugins;
+            foreach (var plugin in chain)
+            {
+                if (plugin is not null)
+                {
+                    total += plugin.LatencySamples;
+                }
+            }
         }
 
-        var chain = holder.Plugins;
-        var total = 0;
-        foreach (var plugin in chain)
+        if (_fxChains.TryGetValue(nodeId, out var fx))
         {
-            if (plugin is not null)
-            {
-                total += plugin.LatencySamples;
-            }
+            total += fx.LatencySamples;
         }
 
         return total;
