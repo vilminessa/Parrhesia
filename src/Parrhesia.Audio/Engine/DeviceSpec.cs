@@ -14,6 +14,17 @@ public readonly record struct DeviceSpec(bool Loopback, DeviceSpecTarget Target,
     public const string DefaultLoopback = "loopback:default";
     public const string VirtualParrhesia = "virtual:parrhesia";
 
+    /// <summary>DeviceSpec-id виртуального endpoint'а лана (1 — канонический "virtual:parrhesia").</summary>
+    public static string VirtualForLane(int lane) =>
+        lane <= 1 ? VirtualParrhesia : $"{VirtualParrhesia}:{lane}";
+
+    /// <summary>
+    /// Номер лана виртуального endpoint'а (1 для "virtual:parrhesia",
+    /// N для "virtual:parrhesia:N"; прочие цели не лановые).
+    /// </summary>
+    public int VirtualLane =>
+        Target == DeviceSpecTarget.Virtual && int.TryParse(DeviceId, out var lane) ? lane : 1;
+
     public static bool TryParse(string? deviceId, out DeviceSpec spec)
     {
         spec = default;
@@ -46,6 +57,25 @@ public readonly record struct DeviceSpec(bool Loopback, DeviceSpecTarget Target,
             return true;
         }
 
+        // Виртуальный endpoint конкретного лана: "virtual:parrhesia:N"
+        // (N в пределах установленных кабелей; 1 канонизируется в базовый формат).
+        if (deviceId.StartsWith(VirtualParrhesia + ":", StringComparison.Ordinal))
+        {
+            var laneText = deviceId[(VirtualParrhesia.Length + 1)..];
+            if (!int.TryParse(laneText, out var lane) ||
+                lane < 1 ||
+                lane > Parrhesia.Audio.Devices.CablePlanner.MaxCables)
+            {
+                return false;
+            }
+
+            spec = new DeviceSpec(
+                false,
+                DeviceSpecTarget.Virtual,
+                lane == 1 ? string.Empty : lane.ToString());
+            return true;
+        }
+
         if (deviceId.StartsWith("loopback:", StringComparison.Ordinal))
         {
             var id = deviceId["loopback:".Length..];
@@ -68,7 +98,8 @@ public readonly record struct DeviceSpec(bool Loopback, DeviceSpecTarget Target,
         { Loopback: true, Target: DeviceSpecTarget.ById } => "loopback:" + DeviceId,
         { Target: DeviceSpecTarget.DefaultCapture } => "default:capture",
         { Target: DeviceSpecTarget.DefaultRender } => "default:render",
-        { Target: DeviceSpecTarget.Virtual } => VirtualParrhesia,
+        { Target: DeviceSpecTarget.Virtual } when DeviceId.Length == 0 => VirtualParrhesia,
+        { Target: DeviceSpecTarget.Virtual } => VirtualParrhesia + ":" + DeviceId,
         _ => DeviceId,
     };
 }

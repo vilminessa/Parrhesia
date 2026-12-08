@@ -263,26 +263,29 @@ internal static class VirtualEndpointResolver
     /// Суффикс фида нашего драйвера (lanes, М2): instance-id первого devnode
     /// с endpoints, с '\' → '_' — ровно так же имя строит драйвер
     /// (GetInstanceIdSuffix в common.cpp). false — драйвера нет.
+    /// Базовый лан (1).
     /// </summary>
-    public static bool TryGetFeedSuffix(out string suffix)
+    public static bool TryGetFeedSuffix(out string suffix) => TryGetFeedSuffix(1, out suffix);
+
+    /// <summary>
+    /// Суффикс фида КОНКРЕТНОГО лана (Ф4-2: каждый кабель пишет в свой фид).
+    /// Нумерация ланов та же, что в <see cref="ResolveLanedEndpoints"/>:
+    /// отсортированные root-devnode'ы, 1..N.
+    /// </summary>
+    public static bool TryGetFeedSuffix(int lane, out string suffix)
     {
         suffix = string.Empty;
         try
         {
-            // Тот же порядок, что в ResolveLanedEndpoints: первый корень =
-            // base-инстанс → фид базового лана (In1/Out1), иначе виртуальный
-            // sink мог бы писать не в тот lane.
-            foreach (var rootId in FindSortedDriverRootInstanceIds())
+            var roots = FindSortedDriverRootInstanceIds();
+            var derived = FeedSuffixForLane(roots, lane);
+            if (derived is null)
             {
-                foreach (var child in GetChildren(rootId))
-                {
-                    if (child.StartsWith(EndpointPrefix, StringComparison.OrdinalIgnoreCase))
-                    {
-                        suffix = rootId.Replace('\\', '_');
-                        return suffix.Length > 0;
-                    }
-                }
+                return false;
             }
+
+            suffix = derived;
+            return true;
         }
         catch
         {
@@ -290,6 +293,21 @@ internal static class VirtualEndpointResolver
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Чистая часть: суффикс фида лана по отсортированным root-инстансам
+    /// (null — такого лана нет). Отдельно от PnP — unit-тестируемо.
+    /// </summary>
+    public static string? FeedSuffixForLane(IReadOnlyList<string> sortedRootInstanceIds, int lane)
+    {
+        if (lane < 1 || lane > sortedRootInstanceIds.Count)
+        {
+            return null;
+        }
+
+        var suffix = sortedRootInstanceIds[lane - 1].Replace('\\', '_');
+        return suffix.Length > 0 ? suffix : null;
     }
 
     /// <summary>

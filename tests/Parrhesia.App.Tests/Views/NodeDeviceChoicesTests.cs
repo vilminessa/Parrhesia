@@ -35,6 +35,13 @@ public class NodeDeviceChoicesTests
         new(1, Out1Id, DeviceFlow.Capture, "Parrhesia Out1"),
     ];
 
+    private static readonly LaneEndpoint[] TwoOutLanes =
+    [
+        new(1, In1Id, DeviceFlow.Render, "Parrhesia In1"),
+        new(1, Out1Id, DeviceFlow.Capture, "Parrhesia Out1"),
+        new(2, "{0.0.1.00000000}.{out2}", DeviceFlow.Capture, "Parrhesia Out2"),
+    ];
+
     [Fact]
     public void Source_LaneInputFirst_AsLoopback()
     {
@@ -86,6 +93,30 @@ public class NodeDeviceChoicesTests
 
         Assert.Contains(items, i =>
             i.Name == "Parrhesia Out (виртуальный)" && i.Value == DeviceSpec.VirtualParrhesia);
+    }
+
+    [Fact]
+    public void Sink_AllOutLanesListed_DistinctValues()
+    {
+        // Ф4-2: у каждого кабеля свой фид — сник видит Out-ланы по отдельности.
+        var items = NodeDeviceChoices.Build(NodeKind.Sink, Capture, Render, TwoOutLanes);
+
+        Assert.Contains(items, i =>
+            i.Name == "Виртуальный микрофон: Parrhesia Out1" &&
+            i.Value == DeviceSpec.VirtualParrhesia);
+        Assert.Contains(items, i =>
+            i.Name == "Виртуальный микрофон: Parrhesia Out2" &&
+            i.Value == "virtual:parrhesia:2");
+    }
+
+    [Fact]
+    public void Hint_Lane2_NamesOut2()
+    {
+        var hint = NodeDeviceChoices.Hint("virtual:parrhesia:2", TwoOutLanes);
+
+        Assert.NotNull(hint);
+        Assert.Contains("Parrhesia Out2", hint);
+        Assert.Contains("микрофон", hint);
     }
 
     [Fact]
