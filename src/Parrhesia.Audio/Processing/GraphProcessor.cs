@@ -43,10 +43,13 @@ public sealed class GraphProcessor : IDisposable
     /// остаются «живыми» для метрик). Для disjoint-схемы (у владельца:
     /// Микрофон→In1, Захват→Динамики) каждый вход читается ровно СВОИМ
     /// потребителем — двойного дренажа и пустых блоков нет.
-    /// Внимание: общий (shared) вход, питающий несколько сников, читается
-    /// каждым из них — для таких схем позже нужен отдельный латч.
+    /// Общий (shared) вход, питающий несколько сников, отдаётся через
+    /// <see cref="SourceLatch"/>: один блок на всех потребителей.
     /// </summary>
     private readonly object _mixGate = new();
+
+    /// <summary>Латчи общих входов по узлам-источникам (только под _mixGate).</summary>
+    private readonly Dictionary<Guid, SourceLatch> _latches = [];
 
     // --- Метрики микшера (под _mixGate) ---
     private long _mixBlocks;
@@ -203,7 +206,7 @@ public sealed class GraphProcessor : IDisposable
 
                 if (node.Kind == NodeKind.Source)
                 {
-                    ProcessSource(node, snapshot, samples);
+                    ProcessSource(node, snapshot, samples, sinkId);
                 }
                 else
                 {
@@ -325,14 +328,22 @@ public sealed class GraphProcessor : IDisposable
 
     private void OnGraphChanged(object? sender, GraphChange e) => Invalidate();
 
-    private void ProcessSource(NodeInfo node, GraphSnapshot snapshot, int samples)
+    private void ProcessSource(NodeInfo node, GraphSnapshot snapshot, int samples, Guid sinkId)
     {
         var buffer = _buffers[node.Id];
         var span = buffer.AsSpan(0, samples);
 
         if (_inputs.TryGetValue(node.Id, out var input))
         {
-            input.Read(span);
+            // Общий вход на несколько сников: блок читается один раз и
+            // раздаётся всем потребителям (см. SourceLatch).
+            if (!_latches.TryGetValue(node.Id, out var latch))
+            {
+                latch = new SourceLatch();
+                _latches[node.Id] = latch;
+            }
+
+            latch.Fill(input, span, sinkId);
         }
         else
         {
@@ -521,6 +532,81 @@ public sealed class GraphProcessor : IDisposable
             }
 
             _buffers[node.Id] = new float[size];
+        }
+    }
+
+    /// <summary>
+    /// Латч общего входа (Д-волна): источник, питающий несколько сников,
+    /// читается ОДИН раз на блок, все потребители получают один и тот же
+    /// блок. Каждый потребитель помнит номер следующего ожидаемого блока:
+    /// отставший получает последний готовый (синхронизация, как джиттер
+    /// моста плагинов) и НЕ тормозит источник. Разные размеры блоков у
+    /// потребителей (разные периоды устройств) несовместимы с общим кэшем —
+    /// тогда каждый читает сам, как раньше (без тишины и зависаний).
+    /// Аллокации: рост буфера при смене размера блока и первая запись
+    /// потребителя — в установившемся режиме их нет.
+    /// </summary>
+    private sealed class SourceLatch
+    {
+        private long _seq;
+        private float[] _block = [];
+        private int _length;
+        private readonly List<(Guid Sink, long Next)> _consumers = [];
+
+        public void Fill(ISampleInput input, Span<float> destination, Guid sinkId)
+        {
+            var index = IndexOf(sinkId);
+            var next = index >= 0 ? _consumers[index].Next : 0;
+
+            if (_seq > 0 && _length == destination.Length && next <= _seq)
+            {
+                // Блок уже прочитан (или потребитель отстал) — отдаём из латча.
+                _block.AsSpan(0, _length).CopyTo(destination);
+                SetConsumer(index, sinkId, _seq + 1);
+                return;
+            }
+
+            if (_block.Length < destination.Length)
+            {
+                var size = 1;
+                while (size < destination.Length)
+                {
+                    size <<= 1;
+                }
+
+                _block = new float[size];
+            }
+
+            _length = destination.Length;
+            input.Read(_block.AsSpan(0, _length));
+            _block.AsSpan(0, _length).CopyTo(destination);
+            _seq++;
+            SetConsumer(index, sinkId, _seq + 1);
+        }
+
+        private int IndexOf(Guid sinkId)
+        {
+            for (var i = 0; i < _consumers.Count; i++)
+            {
+                if (_consumers[i].Sink == sinkId)
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        private void SetConsumer(int index, Guid sinkId, long next)
+        {
+            if (index >= 0)
+            {
+                _consumers[index] = (sinkId, next);
+            }
+            else
+            {
+                _consumers.Add((sinkId, next));
+            }
         }
     }
 

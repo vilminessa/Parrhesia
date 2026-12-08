@@ -67,7 +67,11 @@ public sealed class WasapiAudioEngine : IAudioEngine
     // Кэш «своих» эндпоинтов по InstanceId (М2; лениво, на время движка).
     private HashSet<string>? _ownVirtualEndpoints;
 
-    private bool _restartPending;
+    // Д-волна: авто-повтор старта с бэкоффом, когда сники не открылись
+    // (устройство занято/переподключается). _wantRunning — пользователь хочет,
+    // чтобы движок работал (Start/Stop); ручная остановка отменяет повторы.
+    private readonly SinkRetryPolicy _sinkRetry = new();
+    private bool _wantRunning;
     private string _startStage = string.Empty;
     private string[] _bindings = [];
     private Timer? _statsTimer;
@@ -123,6 +127,8 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 return;
             }
 
+            _wantRunning = true;
+            _sinkRetry.Reset();
             StartCore();
         }
     }
@@ -131,7 +137,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
     {
         lock (_gate)
         {
-            _restartPending = false; // ручная остановка отменяет автоповтор старта
+            _wantRunning = false; // ручная остановка отменяет автоповтор старта
 
             if (!_running)
             {
@@ -273,6 +279,9 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 _feed?.Dispose();
                 _feed = null;
                 LogMessage(EngineLogLevel.Warning, "Ни одно назначение не открылось — движок не запущен");
+                // Д-волна: не залипаем до следующего события устройств —
+                // повтор с бэкоффом (2→4→…→60 с), пока устройства не вернутся.
+                ScheduleStartRetry(plans.Count);
                 return;
             }
 
@@ -413,6 +422,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
             }
 
             _running = true;
+            _sinkRetry.OnSuccess(); // старт удался — лестница повторов сброшена
             _bindings = CaptureBindings();
             _lastLoggedUnderflow = 0;
             _lastXrunDetail = null;
@@ -438,7 +448,8 @@ public sealed class WasapiAudioEngine : IAudioEngine
         {
             LogMessage(EngineLogLevel.Error, $"Ошибка запуска движка (этап: {_startStage}): {ex.Message}");
             Cleanup();
-            ScheduleStartRetry();
+            // 1: исключение может случиться и при готовых планах — повторяем.
+            ScheduleStartRetry(planCount: 1);
         }
     }
 
@@ -1205,7 +1216,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
     {
         // Фоном: остановка/старт WASAPI может ждать события от устройства
         // долго (а на исчезающем — виснуть), UI-поток блокировать нельзя.
-        _restartPending = true;
+        _sinkRetry.Reset(); // обстоятельства сменились — лестница с начала
         _ = Task.Run(() =>
         {
             var startedAt = Stopwatch.GetTimestamp();
@@ -1228,23 +1239,27 @@ public sealed class WasapiAudioEngine : IAudioEngine
     }
 
     /// <summary>
-    /// Однократный автоповтор: если старт упал после смены привязки
-    /// (типично «device disconnected» во время переназначений) — пробуем
-    /// ещё раз через2 секунды. Ошибка первичного старта не ретраится.
+    /// Д-волна: повторная попытка старта с бэкоффом (2→4→…→60 с) после
+    /// неудачного запуска — исключение либо ни одного открытого назначения.
+    /// Живёт, пока пользователь хочет запуска (_wantRunning); успешный старт
+    /// или Stop её снимают. Без повтора движок залипал «не запущен» до
+    /// следующего события устройств.
     /// </summary>
-    private void ScheduleStartRetry()
+    private void ScheduleStartRetry(int planCount)
     {
-        if (!_restartPending)
+        _sinkRetry.OnFailure();
+        if (!_sinkRetry.ShouldRetry(planCount))
         {
             return;
         }
 
-        _restartPending = false; // только один повтор
-        _ = Task.Delay(TimeSpan.FromSeconds(2)).ContinueWith(_ =>
+        var delayMs = _sinkRetry.DelayMs;
+        LogMessage(EngineLogLevel.Info, $"Повторный запуск движка через {delayMs / 1000} с");
+        _ = Task.Delay(delayMs).ContinueWith(_ =>
         {
             lock (_gate)
             {
-                if (_disposed || _running)
+                if (_disposed || _running || !_wantRunning)
                 {
                     return;
                 }
