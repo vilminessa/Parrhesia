@@ -25,4 +25,17 @@ public interface IPluginProcessInfo
 
     /// <summary>Исполнитель умер/завис либо запрошен ручной рестарт.</summary>
     bool NeedsRestart { get; }
+
+    /// <summary>
+    /// Ребёнок физически существует (процесс не завершён) — «завис», а не упал.
+    /// По умолчанию совпадает с heartbeat (<see cref="ChildAlive"/>); мост с
+    /// реальным процессом уточняет (процесс жив, но heartbeat молчит).
+    /// </summary>
+    bool ChildPhysicallyAlive => ChildAlive;
+
+    /// <summary>
+    /// Запрошен ручной рестарт (кнопка «Перезапустить») — зависание не
+    /// считается аварийным и не должно вести в карантин. По умолчанию false.
+    /// </summary>
+    bool ForceRestartRequested => false;
 }
