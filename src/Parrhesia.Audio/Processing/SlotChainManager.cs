@@ -44,10 +44,11 @@ public sealed class SlotChainManager : IDisposable
     /// ConcurrentDictionary — та же гонка-защита, что у _retries.</summary>
     private readonly ConcurrentDictionary<(Guid NodeId, int Index), int> _spawnAttempts = [];
 
-    /// <summary>Карантин зависших в process() модулей (Х-волна): после
-    /// <see cref="PluginQuarantinePolicy.HangThreshold"/> зависаний слот не
-    /// спавнится; «Перезапустить»/смена слота снимают. Свой lock, под _gate
-    /// берётся только в одну сторону (инверсии нет).</summary>
+    /// <summary>Карантин ядовитых модулей (Х-волна): после
+    /// <see cref="PluginQuarantinePolicy.FailureThreshold"/> отказов подряд
+    /// (зависание в process(), spawn-timeout, аварийная смерть при загрузке)
+    /// слот не спавнится; «Перезапустить»/смена слота снимают. Свой lock, под
+    /// _gate берётся только в одну сторону (инверсии нет).</summary>
     private readonly PluginQuarantinePolicy _quarantine = new();
 
     private readonly CancellationTokenSource _tickCts = new();
@@ -921,9 +922,28 @@ public sealed class SlotChainManager : IDisposable
         $"{(int)slot.Format}|{slot.Path}|{slot.PluginId}";
 
     /// <summary>Текст ошибки карантина (SlotErrors; статус добавит имя и путь).</summary>
-    private string QuarantineMessage(string signature) =>
-        $"модуль зависает при работе и отключён ({_quarantine.HangCount(signature)} зависания) — " +
-        "«Перезапустить» сбросит";
+    private string QuarantineMessage(string signature)
+    {
+        var count = _quarantine.FailureCount(signature);
+        return _quarantine.LastFailureKind(signature) switch
+        {
+            PluginFailureKind.Crash =>
+                $"модуль аварийно завершается при загрузке ({count} раза, " +
+                $"exit=0x{_quarantine.LastExitCode(signature):X8}) и отключён — «Перезапустить» сбросит",
+            PluginFailureKind.Timeout =>
+                $"модуль зависает при загрузке и отключён ({count} раза) — «Перезапустить» сбросит",
+            _ =>
+                $"модуль зависает при работе и отключён ({count} зависания) — «Перезапустить» сбросит",
+        };
+    }
+
+    /// <summary>
+    /// Ядовитый отказ загрузки: смерть/зависание процесса-исполнителя, а не
+    /// ошибка окружения или штатный graceful-отказ (exit=LoadFailed).
+    /// </summary>
+    private static bool IsPoisonous(Exception ex, IAudioPlugin? instance) =>
+        (ex is PluginLoadException load && load.IsProcessFailure) ||
+        instance is ProcessBridgePlugin { LastFailurePoisonous: true };
 
     private static void CollectDropped(NodeState? state, List<IAudioPlugin?> dropped)
     {
@@ -1073,7 +1093,7 @@ public sealed class SlotChainManager : IDisposable
                     var signature = i < item.Current.Signatures.Length
                         ? item.Current.Signatures[i]
                         : next.Signatures[i];
-                    if (_quarantine.RegisterHang(signature))
+                    if (_quarantine.RegisterFailure(signature, PluginFailureKind.Hang))
                     {
                         // Порог достигнут: ретрай бессмыслен, слот отключён
                         // до ручного сброса («Перезапустить»/смена слота).
@@ -1144,16 +1164,41 @@ public sealed class SlotChainManager : IDisposable
                     Trace.WriteLine(
                         $"[Parrhesia.Audio][Error] слот: «{item.Slots[i].Name}» ({item.Slots[i].Path}) " +
                         $"не загрузился за {stopwatch.ElapsedMilliseconds} мс: {ex.Message}");
-                    next.Errors.Add($"«{item.Slots[i].Name}» ({item.Slots[i].Path}): {ex.Message}");
-                    next.SlotErrors[i] = ex.Message;
 
+                    var error = ex.Message;
                     if (item.IsPluginNode)
                     {
-                        // T1: зависание (spawn-timeout) ретраится терпеливо,
-                        // быстрое падение — агрессивно. Ключ — слот: падение
-                        // одного не перетирает бэкофф соседа (I-волна).
-                        ScheduleRetry(item.Id, i, ex is PluginSpawnTimeoutException);
+                        // Ядовитый отказ — смерть/зависание процесса-исполнителя
+                        // (крэш при загрузке, spawn-timeout), а не ошибка
+                        // окружения: считаем по сигнатуре модуля. После порога
+                        // слот отключён до ручного сброса, иначе — прежний бэкофф.
+                        if (IsPoisonous(ex, instance))
+                        {
+                            var kind = ex is PluginSpawnTimeoutException
+                                ? PluginFailureKind.Timeout
+                                : PluginFailureKind.Crash;
+                            var exitCode = (ex as PluginProcessCrashException)?.ExitCode ?? 0;
+                            if (_quarantine.RegisterFailure(next.Signatures[i], kind, exitCode))
+                            {
+                                _retries.TryRemove((item.Id, i), out _);
+                                error = QuarantineMessage(next.Signatures[i]);
+                            }
+                            else
+                            {
+                                ScheduleRetry(item.Id, i, slow: true);
+                            }
+                        }
+                        else
+                        {
+                            // T1: быстрое падение (битый модуль/окружение) — агрессивный
+                            // бэкофф. Ключ — слот: падение одного не перетирает
+                            // бэкофф соседа (I-волна).
+                            ScheduleRetry(item.Id, i, slow: false);
+                        }
                     }
+
+                    next.Errors.Add($"«{item.Slots[i].Name}» ({item.Slots[i].Path}): {error}");
+                    next.SlotErrors[i] = error;
 
                     try
                     {

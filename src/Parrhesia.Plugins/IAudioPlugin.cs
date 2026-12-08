@@ -54,12 +54,19 @@ public class PluginLoadException : Exception // не запечатан: T1-по
         : base(message, innerException)
     {
     }
+
+    /// <summary>
+    /// Отказ вызван смертью/зависанием процесса-исполнителя (модуль ядовит:
+    /// карантин после нескольких повторов), а не ошибкой окружения (нет
+    /// модуля, битые данные, занятое устройство) — те ретраятся как раньше.
+    /// </summary>
+    public virtual bool IsProcessFailure => false;
 }
 
 /// <summary>
 /// S T1: исполнитель НЕ ПОДГОТОВИЛСЯ за таймаут (модуль завис при загрузке —
 /// класс Clear). Ретраи по такой ошибке идут терпеливо (раз в минуты),
-/// в отличие от быстрых падений.
+/// в отличие от быстрых падений; повторные таймауты ведут в карантин.
 /// </summary>
 public sealed class PluginSpawnTimeoutException : PluginLoadException
 {
@@ -67,4 +74,40 @@ public sealed class PluginSpawnTimeoutException : PluginLoadException
         : base(message)
     {
     }
+
+    public override bool IsProcessFailure => true;
+}
+
+/// <summary>
+/// Ребёнок-исполнитель аномально умер при загрузке (access violation, CLR
+/// abort и т.п. — ненулевой код выхода). В отличие от штатной ошибки
+/// загрузки (<see cref="PluginHostExitCodes.LoadFailed"/>), это яд: повторные
+/// смерти одного модуля отправляют его в карантин.
+/// </summary>
+public sealed class PluginProcessCrashException : PluginLoadException
+{
+    public PluginProcessCrashException(string message, int exitCode)
+        : base(message)
+    {
+        ExitCode = exitCode;
+    }
+
+    /// <summary>Код выхода умершего процесса (как int Windows, напр. 0xC0000005).</summary>
+    public int ExitCode { get; }
+
+    public override bool IsProcessFailure => true;
+}
+
+/// <summary>
+/// Коды выхода процесса-исполнителя (контракт хост↔ребёнок): хост отличает
+/// штатную ошибку загрузки от крэша процесса по коду.
+/// </summary>
+public static class PluginHostExitCodes
+{
+    /// <summary>
+    /// Загрузка/подготовка плагина завершилась штатной ошибкой (исключение
+    /// поймано в исполнителе, stderr содержит причину): это НЕ смерть
+    /// процесса — карантин не включается, ретрай обычный.
+    /// </summary>
+    public const int LoadFailed = 3;
 }

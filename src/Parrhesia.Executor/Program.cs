@@ -13,8 +13,11 @@ namespace Parrhesia.Executor;
 /// <summary>
 /// Процесс-исполнитель плагинов (P-волна): консольный хост (подсистема
 /// CONSOLE) с WPF-циклом только под окна редакторов. Модули, которые не
-/// инициализируются в GUI-процессе (класс Supertone Clear: висят на
-/// getPluginFactory внутри WPF-приложения), здесь грузятся за~9 с.
+/// инициализируются в GUI-процессе, изолируются здесь: Supertone Clear.vst3
+/// аварийно завершает GetPluginFactory через ~40 с (exit=0xC0000005,
+/// «Internal CLR error 0x80131506») и в Enumerate, и в Create, на STA и MTA
+/// (замерено пробником) — дефект самого модуля; хост ловит его карантином
+/// (SlotChainManager), а не падением приложения.
 /// Аргументы: --plugin-host &lt;nodeId32hex&gt; &lt;maxBlockFrames&gt; &lt;spec.json&gt;.
 /// </summary>
 public static class Program
@@ -73,8 +76,8 @@ public static class Program
         {
             Log($"executor load: {ex}");
             Console.Error.WriteLine($"executor: {ex.Message}");
-            Environment.Exit(3);
-            return (3);
+            Environment.Exit(PluginHostExitCodes.LoadFailed);
+            return (PluginHostExitCodes.LoadFailed);
         }
 
         var runningChild = child;
