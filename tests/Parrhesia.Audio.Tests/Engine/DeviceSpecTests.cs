@@ -48,4 +48,47 @@ public class DeviceSpecTests
         Assert.False(DeviceSpec.TryParse(null, out _));
         Assert.False(DeviceSpec.TryParse("  ", out _));
     }
+
+    // ===== Ф4-2: виртуальный endpoint конкретного лана =====
+
+    [Fact]
+    public void Parse_VirtualLane_RoundTrips()
+    {
+        Assert.True(DeviceSpec.TryParse("virtual:parrhesia:2", out var spec));
+        Assert.Equal(DeviceSpecTarget.Virtual, spec.Target);
+        Assert.False(spec.Loopback);
+        Assert.Equal(2, spec.VirtualLane);
+        Assert.Equal("virtual:parrhesia:2", spec.ToString());
+    }
+
+    [Fact]
+    public void Parse_VirtualLane1_CanonicalizedToBase()
+    {
+        Assert.True(DeviceSpec.TryParse("virtual:parrhesia:1", out var spec));
+        Assert.Equal(1, spec.VirtualLane);
+        Assert.Equal(DeviceSpec.VirtualParrhesia, spec.ToString()); // канон: без суффикса
+    }
+
+    [Fact]
+    public void Parse_VirtualLane_InvalidFails()
+    {
+        Assert.False(DeviceSpec.TryParse("virtual:parrhesia:", out _));
+        Assert.False(DeviceSpec.TryParse("virtual:parrhesia:0", out _));
+        Assert.False(DeviceSpec.TryParse("virtual:parrhesia:abc", out _));
+        Assert.False(DeviceSpec.TryParse("virtual:parrhesia:9", out _)); // за пределом кабелей
+    }
+
+    [Fact]
+    public void VirtualForLane_BuildsIds()
+    {
+        Assert.Equal(DeviceSpec.VirtualParrhesia, DeviceSpec.VirtualForLane(1));
+        Assert.Equal("virtual:parrhesia:3", DeviceSpec.VirtualForLane(3));
+    }
+
+    [Fact]
+    public void VirtualLane_NonVirtualTarget_IsOne()
+    {
+        Assert.True(DeviceSpec.TryParse(DeviceSpec.DefaultRender, out var spec));
+        Assert.Equal(1, spec.VirtualLane);
+    }
 }

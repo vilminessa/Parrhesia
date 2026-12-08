@@ -42,8 +42,12 @@ public sealed class WasapiAudioEngine : IAudioEngine
     private readonly List<SourceBinding> _sources = [];
 
     private readonly List<WasapiPlayer> _players = [];
-    private DriverFeed? _feed;
-    private VirtualSinkPump? _pump;
+
+    /// <summary>Открытые фиды виртуального выхода по номерам ланов (кабель = лан).</summary>
+    private readonly Dictionary<int, DriverFeed> _feeds = [];
+
+    /// <summary>Помпы виртуального выхода по ланам: каждая пишет в свой фид.</summary>
+    private readonly Dictionary<int, VirtualSinkPump> _pumps = [];
     private readonly List<MMDevice> _sinkDevices = [];
     private Guid _sinkId;
     private string? _sinkName;
@@ -79,8 +83,9 @@ public sealed class WasapiAudioEngine : IAudioEngine
 
     /// <summary>Прошлый по-источниковый снимок xrun (транзишн-логирование спячки).</summary>
     private string? _lastXrunDetail;
-    private ulong _lastFeedDropped;
-    private ulong _lastFeedUnderrun;
+
+    /// <summary>Прошлые счётчики фида по ланам (дельта в лог).</summary>
+    private readonly Dictionary<int, (ulong Dropped, ulong Underrun)> _lastFeedStats = [];
     private bool _disposed;
 
     public WasapiAudioEngine(AudioGraph graph, IDeviceService deviceService)
@@ -206,7 +211,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 return;
             }
 
-            // 2. Открытие: виртуал → фид (физически один), реальные → устройство + игрок.
+            // 2. Открытие: виртуал → фид своего лана, реальные → устройство + игрок.
             //    Отказ одного назначения не валит остальные.
             var opened = new List<OpenedSink>();
             var skipped = 0;
@@ -214,26 +219,27 @@ public sealed class WasapiAudioEngine : IAudioEngine
             {
                 if (plan.Spec.Target == DeviceSpecTarget.Virtual)
                 {
-                    if (_feed is not null)
+                    var lane = plan.Spec.VirtualLane;
+                    if (_feeds.ContainsKey(lane))
                     {
-                        LogMessage(EngineLogLevel.Warning, $"Виртуальный вывод уже подключён — «{plan.Name}» пропущен");
+                        LogMessage(EngineLogLevel.Warning, $"Виртуальный вывод лана {lane} уже подключён — «{plan.Name}» пропущен");
                         skipped++;
                         continue;
                     }
 
                     try
                     {
-                        // Feed своего инстанса (lanes, М2); при недоступности
-                        // PnP — legacy-путь (старый драйвер до переустановки).
-                        var suffix = VirtualEndpointResolver.TryGetFeedSuffix(out var s) ? s : null;
+                        // Feed СВОЕГО лана (lanes, М2): каждый кабель пишет в свой
+                        // фид; при недоступности PnP лана — legacy-путь.
+                        var suffix = VirtualEndpointResolver.TryGetFeedSuffix(lane, out var s) ? s : null;
                         var feed = new DriverFeed(suffix);
                         if (suffix is not null)
                         {
-                            LogMessage(EngineLogLevel.Info, $"Фид инстанса: {DriverFeed.PathFor(suffix)}");
+                            LogMessage(EngineLogLevel.Info, $"Фид лана {lane}: {DriverFeed.PathFor(suffix)}");
                         }
 
                         feed.Open(); // бросает исключение, если драйвер не установлен
-                        _feed = feed;
+                        _feeds[lane] = feed;
                         opened.Add(new OpenedSink(plan, null, null));
                     }
                     catch (Exception ex)
@@ -276,8 +282,12 @@ public sealed class WasapiAudioEngine : IAudioEngine
 
             if (opened.Count == 0)
             {
-                _feed?.Dispose();
-                _feed = null;
+                foreach (var feed in _feeds.Values)
+                {
+                    feed.Dispose();
+                }
+
+                _feeds.Clear();
                 LogMessage(EngineLogLevel.Warning, "Ни одно назначение не открылось — движок не запущен");
                 // Д-волна: не залипаем до следующего события устройств —
                 // повтор с бэкоффом (2→4→…→60 с), пока устройства не вернутся.
@@ -321,8 +331,9 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 provider = new SerializedWaveProvider(provider, _renderGate);
                 if (sink.Plan.Spec.Target == DeviceSpecTarget.Virtual)
                 {
-                    var pump = new VirtualSinkPump(provider, _feed!);
-                    _pump = pump;
+                    var lane = sink.Plan.Spec.VirtualLane;
+                    var pump = new VirtualSinkPump(provider, _feeds[lane]);
+                    _pumps[lane] = pump;
                     startStreaming.Add(pump.Start);
                 }
                 else
@@ -426,8 +437,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
             _bindings = CaptureBindings();
             _lastLoggedUnderflow = 0;
             _lastXrunDetail = null;
-            _lastFeedDropped = 0;
-            _lastFeedUnderrun = 0;
+            _lastFeedStats.Clear();
             _cableDropBaselineSet = false; // база потерь кабеля — заново на каждом старте
             _statsTimer = new Timer(_ => LogStatsIfChanged(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
             var sinkLatency = _players.Count == 0
@@ -456,7 +466,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
     /// <summary>Человекочитаемое имя выхода для статуса.</summary>
     private static string Describe(OpenedSink sink) =>
         sink.Plan.Spec.Target == DeviceSpecTarget.Virtual
-            ? "Parrhesia Out (виртуальный)"
+            ? $"Parrhesia Out{sink.Plan.Spec.VirtualLane} (виртуальный)"
             : sink.Device?.FriendlyName ?? sink.Plan.Name;
 
     /// <summary>
@@ -1012,7 +1022,10 @@ public sealed class WasapiAudioEngine : IAudioEngine
 
         try
         {
-            _pump?.Stop();
+            foreach (var pump in _pumps.Values)
+            {
+                pump.Stop();
+            }
         }
         catch
         {
@@ -1038,10 +1051,19 @@ public sealed class WasapiAudioEngine : IAudioEngine
         }
 
         _players.Clear();
-        _pump?.Dispose();
-        _pump = null;
-        _feed?.Dispose();
-        _feed = null;
+        foreach (var pump in _pumps.Values)
+        {
+            pump.Dispose();
+        }
+
+        _pumps.Clear();
+        foreach (var feed in _feeds.Values)
+        {
+            feed.Dispose();
+        }
+
+        _feeds.Clear();
+        _lastFeedStats.Clear();
         foreach (var device in _sinkDevices)
         {
             device.Dispose();
@@ -1511,24 +1533,26 @@ public sealed class WasapiAudioEngine : IAudioEngine
             overflow += source.Ring.OverflowSamples;
         }
 
-        // Счётчики ядро-фида (виртуальный вывод): дельта за период.
-        if (_feed is not null)
+        // Счётчики ядро-фидов (виртуальный вывод, по ланам): дельта за период.
+        foreach (var (lane, feed) in _feeds)
         {
             try
             {
-                if (_feed.TryGetStats(out var feedStats))
+                if (!feed.TryGetStats(out var feedStats))
                 {
-                    var dropDelta = feedStats.DroppedBytes - _lastFeedDropped;
-                    var quietDelta = feedStats.UnderrunBytes - _lastFeedUnderrun;
-                    _lastFeedDropped = feedStats.DroppedBytes;
-                    _lastFeedUnderrun = feedStats.UnderrunBytes;
-                    if (dropDelta != 0 || quietDelta != 0)
-                    {
-                        LogMessage(
-                            EngineLogLevel.Info,
-                            $"фида дельта: сброс {dropDelta} Б (переполнение), тишина {quietDelta} Б (недостача); " +
-                            $"всего сброс {feedStats.DroppedBytes} Б");
-                    }
+                    continue;
+                }
+
+                var previous = _lastFeedStats.GetValueOrDefault(lane);
+                var dropDelta = feedStats.DroppedBytes - previous.Dropped;
+                var quietDelta = feedStats.UnderrunBytes - previous.Underrun;
+                _lastFeedStats[lane] = (feedStats.DroppedBytes, feedStats.UnderrunBytes);
+                if (dropDelta != 0 || quietDelta != 0)
+                {
+                    LogMessage(
+                        EngineLogLevel.Info,
+                        $"фид L{lane} дельта: сброс {dropDelta} Б (переполнение), тишина {quietDelta} Б (недостача); " +
+                        $"всего сброс {feedStats.DroppedBytes} Б");
                 }
             }
             catch
@@ -1616,7 +1640,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
 
     /// <summary>
     /// Успешно открытое назначение. У виртуального нет устройства и игрока —
-    /// там фид (<see cref="_feed"/>) и помпа, создаваемые на шаге сборки.
+    /// там фид (<see cref="_feeds"/>) и помпа (<see cref="_pumps"/>), создаваемые на шаге сборки.
     /// </summary>
     private sealed record OpenedSink(SinkPlan Plan, MMDevice? Device, WasapiPlayer? Player);
 

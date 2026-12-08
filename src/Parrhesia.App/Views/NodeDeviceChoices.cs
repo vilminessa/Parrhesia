@@ -61,11 +61,22 @@ public static class NodeDeviceChoices
         {
             choices.Add(new("По умолчанию (вывод)", DeviceSpec.DefaultRender));
 
-            // Ф4: виртуальный микрофон — первым назначением (драйвер установлен).
-            var outLane = FirstLane(lanes, DeviceFlow.Capture);
-            choices.Add(outLane is not null
-                ? new DeviceChoice($"Виртуальный микрофон: {outLane.Name}", DeviceSpec.VirtualParrhesia)
-                : new DeviceChoice("Parrhesia Out (виртуальный)", DeviceSpec.VirtualParrhesia));
+            // Ф4-2: виртуальный микрофон каждого лана (фид своего кабеля) —
+            // первыми назначениями. Без драйвера — прежний пункт-заглушка.
+            var anyOut = false;
+            foreach (var lane in lanes)
+            {
+                if (lane.Flow == DeviceFlow.Capture)
+                {
+                    choices.Add(new($"Виртуальный микрофон: {lane.Name}", DeviceSpec.VirtualForLane(lane.Lane)));
+                    anyOut = true;
+                }
+            }
+
+            if (!anyOut)
+            {
+                choices.Add(new("Parrhesia Out (виртуальный)", DeviceSpec.VirtualParrhesia));
+            }
 
             foreach (var device in render)
             {
@@ -109,11 +120,14 @@ public static class NodeDeviceChoices
 
         if (spec.Target == DeviceSpecTarget.Virtual)
         {
-            var outLane = FirstLane(lanes, DeviceFlow.Capture);
-            if (outLane is not null)
+            // Ф4-2: подсказка про ИМЕННО выбранный лан (его endpoint и фид).
+            foreach (var lane in lanes)
             {
-                return $"Выберите «{outLane.Name}» микрофоном в приложении " +
-                       "(Discord и т.п.) — туда пойдёт микс Parrhesia.";
+                if (lane.Flow == DeviceFlow.Capture && lane.Lane == spec.VirtualLane)
+                {
+                    return $"Выберите «{lane.Name}» микрофоном в приложении " +
+                           "(Discord и т.п.) — туда пойдёт микс Parrhesia.";
+                }
             }
         }
 
@@ -132,18 +146,5 @@ public static class NodeDeviceChoices
         }
 
         return result;
-    }
-
-    private static LaneEndpoint? FirstLane(IReadOnlyList<LaneEndpoint> lanes, DeviceFlow flow)
-    {
-        foreach (var lane in lanes)
-        {
-            if (lane.Flow == flow)
-            {
-                return lane;
-            }
-        }
-
-        return null;
     }
 }
