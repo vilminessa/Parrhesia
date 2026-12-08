@@ -47,8 +47,8 @@ public static class FxParamCatalog
     public const string GateHold = "gate.hold";
     public const string GateRelease = "gate.release";
 
-    // Denoise: чип и окно существуют, но DSP денойзера — отдельная
-    // под-волна, поэтому параметров у него пока нет.
+    /// <summary>Сила подавления денойзера 0..1 (0 — полный bypass).</summary>
+    public const string DenoiseStrength = "denoise.strength";
 
     // ── Каталог ────────────────────────────────────────────────────────
 
@@ -106,6 +106,8 @@ public static class FxParamCatalog
         list.Add(new FxParamDescriptor(FxIds.Gate, GateAttack, "Атака", 0.1f, 50f, 2f, "мс"));
         list.Add(new FxParamDescriptor(FxIds.Gate, GateHold, "Удержание", 0f, 500f, 60f, "мс"));
         list.Add(new FxParamDescriptor(FxIds.Gate, GateRelease, "Восстановление", 10f, 1000f, 120f, "мс"));
+
+        list.Add(new FxParamDescriptor(FxIds.Denoise, DenoiseStrength, "Сила подавления", 0f, 1f, 0.5f, "%"));
 
         return [.. list];
     }

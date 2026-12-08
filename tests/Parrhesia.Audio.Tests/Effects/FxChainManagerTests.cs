@@ -79,6 +79,31 @@ public class FxChainManagerTests
         Assert.Equal(before[0], after[0], 6);
     }
 
+    [Fact]
+    public void EnablingDenoise_PublishesChainWithLatency_DisablingClears()
+    {
+        var graph = new AudioGraph();
+        var source = graph.AddNode("Вход", NodeKind.Source);
+        var sink = graph.AddNode("Выход", NodeKind.Sink);
+        graph.AddRoute(source.Id, sink.Id, out _);
+
+        using var processor = new GraphProcessor(graph);
+        processor.SetInput(source.Id, new ConstantInput(0.1f));
+        using var manager = new FxChainManager(graph, processor);
+        manager.SetSampleRate(48000);
+
+        Assert.Equal(0, processor.ChainLatency(source.Id));
+        Assert.Null(manager.GetChain(source.Id));
+
+        graph.SetNodeFx(source.Id, FxIds.Denoise, true);
+        Assert.NotNull(manager.GetChain(source.Id));
+        Assert.Equal(DenoiseSettings.Latency, processor.ChainLatency(source.Id));
+
+        graph.SetNodeFx(source.Id, FxIds.Denoise, false);
+        Assert.Null(manager.GetChain(source.Id));
+        Assert.Equal(0, processor.ChainLatency(source.Id));
+    }
+
     private static float[] Process(GraphProcessor processor, Guid sinkId, int frames = 16)
     {
         processor.Invalidate();

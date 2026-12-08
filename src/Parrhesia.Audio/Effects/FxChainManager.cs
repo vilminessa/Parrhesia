@@ -52,10 +52,15 @@ public sealed class FxChainManager : IDisposable
             _chains.Clear();
         }
 
-        // Формат невалиден (движок ещё не стартовал) — публиковать нечего.
+        // Формат невалиден (движок ещё не стартовал) — публиковать нечего,
+        // но снятые цепочки могли изменить латентность FX.
         if (sampleRate > 0)
         {
             Sync();
+        }
+        else
+        {
+            _processor.Invalidate();
         }
     }
 
@@ -80,6 +85,8 @@ public sealed class FxChainManager : IDisposable
         {
             _processor.SetFxChain(nodeId, null);
         }
+
+        _processor.Invalidate();
     }
 
     private void OnGraphChanged(object? sender, GraphChange e)
@@ -145,6 +152,10 @@ public sealed class FxChainManager : IDisposable
                 _chains.Remove(nodeId);
             }
         }
+
+        // Публикация могла изменить латентность FX: снимок с компенсацией
+        // рёбер пересобирается здесь (Invalidate не поднимает событий — рекурсии нет).
+        _processor.Invalidate();
     }
 
     /// <summary>Тест-хук: живая цепочка узла (null — цепочки нет).</summary>
