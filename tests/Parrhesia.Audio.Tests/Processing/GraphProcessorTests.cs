@@ -421,6 +421,113 @@ public class GraphProcessorTests
         Assert.Equal(3, input.ReadCalls);
     }
 
+    // ===== Д-волна: латч общих входов =====
+    // Общий источник на несколько сников читался КАЖДЫМ сником: второй пулл
+    // получал следующий блок кольца (сдвиг во времени) или пустоту. Контракт:
+    // один блок на всех потребителей, кольцо продвигается один раз.
+
+    [Fact]
+    public void SharedSource_TwoSinks_BothGetSameBlock_ReadOnce()
+    {
+        var graph = new AudioGraph();
+        var source = graph.AddNode("Вход", NodeKind.Source);
+        var sink1 = graph.AddNode("Выход1", NodeKind.Sink);
+        var sink2 = graph.AddNode("Выход2", NodeKind.Sink);
+        graph.AddRoute(source.Id, sink1.Id, out _);
+        graph.AddRoute(source.Id, sink2.Id, out _);
+
+        using var processor = new GraphProcessor(graph);
+        var input = new SequenceInput();
+        processor.SetInput(source.Id, input);
+
+        var a = Raw(processor, sink1.Id);
+        var b = Raw(processor, sink2.Id);
+
+        Assert.Equal(1, input.ReadCalls); // общий вход прочитан ОДИН раз
+        Assert.Equal(a, b);              // и оба сника получили один и тот же блок
+        Assert.NotEqual(0f, a[0]);
+    }
+
+    [Fact]
+    public void SharedSource_NextCycle_AdvancesBoth()
+    {
+        var graph = new AudioGraph();
+        var source = graph.AddNode("Вход", NodeKind.Source);
+        var sink1 = graph.AddNode("Выход1", NodeKind.Sink);
+        var sink2 = graph.AddNode("Выход2", NodeKind.Sink);
+        graph.AddRoute(source.Id, sink1.Id, out _);
+        graph.AddRoute(source.Id, sink2.Id, out _);
+
+        using var processor = new GraphProcessor(graph);
+        var input = new SequenceInput();
+        processor.SetInput(source.Id, input);
+
+        var a1 = Raw(processor, sink1.Id);
+        var b1 = Raw(processor, sink2.Id);
+        var a2 = Raw(processor, sink1.Id);
+        var b2 = Raw(processor, sink2.Id);
+
+        Assert.Equal(2, input.ReadCalls);
+        Assert.Equal(a1, b1);
+        Assert.Equal(a2, b2);
+        Assert.NotEqual(a1[0], a2[0]); // блок продвинулся
+    }
+
+    [Fact]
+    public void SharedSource_LaggingConsumer_ResyncsWithoutStalling()
+    {
+        var graph = new AudioGraph();
+        var source = graph.AddNode("Вход", NodeKind.Source);
+        var sink1 = graph.AddNode("Выход1", NodeKind.Sink);
+        var sink2 = graph.AddNode("Выход2", NodeKind.Sink);
+        graph.AddRoute(source.Id, sink1.Id, out _);
+        graph.AddRoute(source.Id, sink2.Id, out _);
+
+        using var processor = new GraphProcessor(graph);
+        var input = new SequenceInput();
+        processor.SetInput(source.Id, input);
+
+        // Первый сник ушёл на3 блока вперёд, второй молчал.
+        for (var i = 0; i < 3; i++)
+        {
+            _ = Raw(processor, sink1.Id);
+        }
+
+        var late = Raw(processor, sink2.Id);
+        Assert.Equal(3, input.ReadCalls); // отставший не дренажил кольцо
+        Assert.NotEqual(0f, late[0]);     // и не получил пустоту
+
+        _ = Raw(processor, sink1.Id);
+        Assert.Equal(4, input.ReadCalls); // источник не застрял на отставшем
+    }
+
+    [Fact]
+    public void SharedSource_DifferentBlockSizes_FallBackToFreshReads()
+    {
+        var graph = new AudioGraph();
+        var source = graph.AddNode("Вход", NodeKind.Source);
+        var sink1 = graph.AddNode("Выход1", NodeKind.Sink);
+        var sink2 = graph.AddNode("Выход2", NodeKind.Sink);
+        graph.AddRoute(source.Id, sink1.Id, out _);
+        graph.AddRoute(source.Id, sink2.Id, out _);
+
+        using var processor = new GraphProcessor(graph);
+        var input = new SequenceInput();
+        processor.SetInput(source.Id, input);
+
+        // Размеры блоков у сников разные (разные периоды устройств) — общий
+        // кэш неприменим, но никто не должен получать тишину/застрять.
+        var big = Raw(processor, sink1.Id, frames: 16);
+        var small = Raw(processor, sink2.Id, frames: 8);
+        var big2 = Raw(processor, sink1.Id, frames: 16);
+
+        Assert.Equal(3, input.ReadCalls);
+        Assert.NotEqual(0f, big[0]);
+        Assert.NotEqual(0f, small[0]);
+        Assert.NotEqual(0f, big2[0]);
+        Assert.NotEqual(big[0], small[0]);
+    }
+
     [Fact]
     public void MixerStats_ReflectPulls()
     {
@@ -477,6 +584,24 @@ public class GraphProcessorTests
         {
             ReadCalls++;
             destination.Fill(value);
+            return destination.Length;
+        }
+    }
+
+    /// <summary>Вход, отдающий возрастающий номер блока и считающий чтения (Д-волна: латч).</summary>
+    private sealed class SequenceInput : ISampleInput
+    {
+        private int _value;
+
+        public long UnderrunSamples => 0;
+
+        public int ReadCalls { get; private set; }
+
+        public int Read(Span<float> destination)
+        {
+            ReadCalls++;
+            _value++;
+            destination.Fill(_value);
             return destination.Length;
         }
     }
