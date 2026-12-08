@@ -174,6 +174,14 @@ public static class Program
         var input = new float[maxBlockFrames * channels];
         var output = new float[maxBlockFrames * channels];
 
+        // Х-волна: сторож process(). Модуль может зависнуть ВНУТРИ нативного
+        // вызова (heartbeat молчит, процесс жив) — хост видел бы «живого
+        // зависшего» и перезапускал по кругу. По порогу сторож аварийно
+        // завершает процесс: смерть ребёнка хост замечает штатно.
+        var watchdog = new ProcessWatchdog(
+            string.IsNullOrWhiteSpace(_specName) ? plugin.Name : _specName!,
+            log: Log);
+
         while (true)
         {
             // Дыхание50мс: молчание хоста не капканит процесс; heartbeat —
@@ -193,7 +201,16 @@ public static class Program
             {
                 try
                 {
-                    plugin.Process(input, maxBlockFrames);
+                    watchdog.Arm();
+                    try
+                    {
+                        plugin.Process(input, maxBlockFrames);
+                    }
+                    finally
+                    {
+                        watchdog.Disarm();
+                    }
+
                     Array.Copy(input, output, input.Length);
                 }
                 catch (Exception)

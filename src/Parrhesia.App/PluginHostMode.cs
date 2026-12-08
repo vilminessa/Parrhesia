@@ -117,6 +117,12 @@ internal static class PluginHostMode
         var input = new float[maxBlockFrames * channels];
         var output = new float[maxBlockFrames * channels];
 
+        // Х-волна: сторож process() (см. ProcessWatchdog) — зависание внутри
+        // нативного кода завершает процесс, чтобы хост увидел смерть, а не
+        // «живого зависшего».
+        var watchdog = new ProcessWatchdog(
+            string.IsNullOrWhiteSpace(_specName) ? plugin.Name : _specName!);
+
         while (true)
         {
             // Дыхание50мс: молчание хоста не капканит процесс; heartbeat —
@@ -136,7 +142,16 @@ internal static class PluginHostMode
             {
                 try
                 {
-                    plugin.Process(input, maxBlockFrames);
+                    watchdog.Arm();
+                    try
+                    {
+                        plugin.Process(input, maxBlockFrames);
+                    }
+                    finally
+                    {
+                        watchdog.Disarm();
+                    }
+
                     Array.Copy(input, output, input.Length);
                 }
                 catch (Exception)

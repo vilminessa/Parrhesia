@@ -648,6 +648,55 @@ public class SlotChainManagerTests
         Assert.Equal(1, manager.GetSpawnAttempts(node.Id, 1)); // сосед в своём бэкоффе
     }
 
+    [Fact]
+    public async Task HangRepeated_QuarantinesModule_NoSpawnUntilRestart()
+    {
+        // Х-волна: модуль зависает ВНУТРИ process() (ребёнок жив, heartbeat
+        // молчит). После 3 зависаний слот не спавнится (иначе хост вечно
+        // перезапускал бы «живого зависшего»), статус объясняет причину,
+        // «⟳» снимает карантин.
+        var (graph, _, node, _) = BuildGraph();
+        using var processor = new GraphProcessor(graph);
+        var factory = new FakeFactory { CreateHung = true };
+        using var manager = new SlotChainManager(graph, processor, bridgeFactory: (_, slot) => factory.Create(slot));
+
+        var slot = new PluginSlot { Path = "вис.vst3", PluginId = "v", Name = "Вис" };
+        for (var round = 0; round < PluginQuarantinePolicy.HangThreshold; round++)
+        {
+            graph.AddSlot(node.Id, slot);
+            await manager.SyncTask; // спавн
+            manager.QueueSync();
+            await manager.SyncTask; // наблюдение зависания → +1
+
+            Assert.Equal(round + 1, factory.Created);
+
+            if (round < PluginQuarantinePolicy.HangThreshold - 1)
+            {
+                // Снять слот: его slow-бэкофф уходит с ключами (в проде ждали бы5 мин).
+                graph.RemoveSlot(node.Id, 0);
+                await manager.SyncTask;
+            }
+        }
+
+        // Карантин: новые синхронизации фабрику не зовут.
+        manager.QueueSync();
+        await manager.SyncTask;
+        manager.QueueSync();
+        await manager.SyncTask;
+        Assert.Equal(PluginQuarantinePolicy.HangThreshold, factory.Created);
+
+        var status = manager.GetPluginStatus(node.Id);
+        Assert.NotNull(status);
+        Assert.False(status!.Loaded);
+        Assert.Contains(status.Errors, e => e.Contains("зависает") && e.Contains("Перезапустить"));
+        Assert.Contains("зависает", status.Slots[0].Error!);
+
+        // «⟳» снимает карантин: немедленный спавн.
+        manager.RestartPluginSlot(node.Id, 0);
+        await manager.SyncTask;
+        Assert.Equal(PluginQuarantinePolicy.HangThreshold + 1, factory.Created);
+    }
+
     private static (AudioGraph Graph, AudioNode Source, AudioNode Node, AudioNode Sink) BuildGraph()
     {
         var graph = new AudioGraph();
@@ -700,6 +749,9 @@ public class SlotChainManagerTests
         /// <summary>Хук в начале Create — имитация изменения модели посреди фазы B.</summary>
         public Action? OnCreate { get; set; }
 
+        /// <summary>Создавать «зависший, но физически живой» мост (Х-волна: NeedsRestart без heartbeat).</summary>
+        public bool CreateHung { get; set; }
+
         public IAudioPlugin Create(PluginSlot slot)
         {
             CreateStarted++;
@@ -711,7 +763,7 @@ public class SlotChainManagerTests
             }
 
             Created++;
-            var plugin = new FakePlugin(slot.Path) { State = State };
+            var plugin = new FakePlugin(slot.Path) { State = State, NeedsRestart = CreateHung };
             if (Racing)
             {
                 plugin.RaceWatch = true;
@@ -739,7 +791,10 @@ public class SlotChainManagerTests
         public bool ChildAlive => !Disposed;
         public long Drops => 0;
         public long ProcessedBlocks => 0;
-        public bool NeedsRestart => false;
+        public bool NeedsRestart { get; set; }
+
+        /// <summary>Процесс физически жив (Х-волна: «завис», а не умер).</summary>
+        public bool ChildPhysicallyAlive { get; set; } = true;
 
         /// <summary>Включает «гонку-ловушку»: GetState фиксирует пересечение с Process.</summary>
         public bool RaceWatch { get; set; }

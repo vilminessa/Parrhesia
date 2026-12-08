@@ -44,6 +44,12 @@ public sealed class SlotChainManager : IDisposable
     /// ConcurrentDictionary — та же гонка-защита, что у _retries.</summary>
     private readonly ConcurrentDictionary<(Guid NodeId, int Index), int> _spawnAttempts = [];
 
+    /// <summary>Карантин зависших в process() модулей (Х-волна): после
+    /// <see cref="PluginQuarantinePolicy.HangThreshold"/> зависаний слот не
+    /// спавнится; «Перезапустить»/смена слота снимают. Свой lock, под _gate
+    /// берётся только в одну сторону (инверсии нет).</summary>
+    private readonly PluginQuarantinePolicy _quarantine = new();
+
     private readonly CancellationTokenSource _tickCts = new();
 
     private int _sampleRate;
@@ -550,7 +556,15 @@ public sealed class SlotChainManager : IDisposable
             }
 
             // T1: ручной перезапуск сбрасывает бэкофф — попытка немедленная.
+            // Х-волна: и карантин зависших модулей — «Перезапустить» возвращает слот в работу.
             ClearNodeRetries(nodeId);
+            if (_graph.FindNode(nodeId) is { } node)
+            {
+                foreach (var slot in node.Slots)
+                {
+                    _quarantine.RegisterManualReset(Signature(slot));
+                }
+            }
 
             if (!_states.TryGetValue(nodeId, out var state))
             {
@@ -584,6 +598,13 @@ public sealed class SlotChainManager : IDisposable
             }
 
             _retries.TryRemove((nodeId, slotIndex), out _);
+
+            // Х-волна: «⟳» снимает карантин модуля этого слота (ручной сброс).
+            var slots = _graph.FindNode(nodeId)?.Slots;
+            if (slots is not null && slotIndex >= 0 && slotIndex < slots.Count)
+            {
+                _quarantine.RegisterManualReset(Signature(slots[slotIndex]));
+            }
 
             instance = _states.TryGetValue(nodeId, out var state) &&
                        slotIndex >= 0 && slotIndex < state.Instances.Count
@@ -880,8 +901,14 @@ public sealed class SlotChainManager : IDisposable
             // Выгруженный мост пересоздаётся так же, как умерший ребёнок:
             // NeedsRestart у выгруженного = false (канал закрыт) — без этой
             // проверки слот-труп в состоянии никогда бы не ожил.
-            return instance is ProcessBridgePlugin bridge &&
-                   (bridge.NeedsRestart || bridge.Disposed);
+            // Х-волна: «завис/умер» читаем через IPluginProcessInfo — фейки
+            // тестов сообщают NeedsRestart без реального процесса.
+            return instance switch
+            {
+                ProcessBridgePlugin bridge => bridge.NeedsRestart || bridge.Disposed,
+                IPluginProcessInfo info => info.NeedsRestart,
+                _ => false,
+            };
         }
 
         // Бэкофф СВОЕГО слота: чужой (зависший сосед) не должен ни
@@ -892,6 +919,11 @@ public sealed class SlotChainManager : IDisposable
 
     private static string Signature(PluginSlot slot) =>
         $"{(int)slot.Format}|{slot.Path}|{slot.PluginId}";
+
+    /// <summary>Текст ошибки карантина (SlotErrors; статус добавит имя и путь).</summary>
+    private string QuarantineMessage(string signature) =>
+        $"модуль зависает при работе и отключён ({_quarantine.HangCount(signature)} зависания) — " +
+        "«Перезапустить» сбросит";
 
     private static void CollectDropped(NodeState? state, List<IAudioPlugin?> dropped)
     {
@@ -958,6 +990,35 @@ public sealed class SlotChainManager : IDisposable
         for (var i = 0; i < item.Slots.Count; i++)
         {
             IAudioPlugin? instance = null;
+
+            // Смена слота (другая сигнатура) — ручной сброс карантина НОВОЙ
+            // сигнатуры: пользователь заменил модуль, счётчик старого не его.
+            if (item.Current is not null &&
+                i < item.Current.Signatures.Length &&
+                item.Current.Signatures[i] != next.Signatures[i])
+            {
+                _quarantine.RegisterManualReset(next.Signatures[i]);
+            }
+
+            // Карантин (Х-волна): модуль достаточно раз зависал в process() —
+            // не спавним, ретрай бессмыслен. Старый экземпляр, если был, уйдёт
+            // в отложенную выгрузку после публикации.
+            if (item.IsPluginNode && _quarantine.IsQuarantined(next.Signatures[i]))
+            {
+                if (item.Current is not null && i < item.Current.Instances.Count)
+                {
+                    replaced.Add(item.Current.Instances[i]);
+                }
+
+                _retries.TryRemove((item.Id, i), out _);
+
+                next.SlotErrors[i] = QuarantineMessage(next.Signatures[i]);
+                next.Errors.Add(
+                    $"«{item.Slots[i].Name}» ({item.Slots[i].Path}): {next.SlotErrors[i]}");
+                next.Instances.Add(null);
+                continue;
+            }
+
             if (item.Current is not null && i < item.Current.Instances.Count &&
                 i < item.Current.Signatures.Length && item.Current.Signatures[i] == next.Signatures[i] &&
                 !SlotNeedsRebuild(item, i))
@@ -966,6 +1027,14 @@ public sealed class SlotChainManager : IDisposable
                 next.SlotErrors[i] = i < item.Current.SlotErrors.Length
                     ? item.Current.SlotErrors[i]
                     : null;
+
+                // Х-волна: экземпляр дожил до следующей сверки живым — модуль
+                // работает, счётчик зависаний сброшен. Спавн сам по себе не
+                // доказательство (модуль может зависнуть в первом же process).
+                if (instance is IPluginProcessInfo reused && reused.ChildAlive)
+                {
+                    _quarantine.RegisterSuccess(next.Signatures[i]);
+                }
             }
             else
             {
@@ -993,12 +1062,34 @@ public sealed class SlotChainManager : IDisposable
                 // (ForceRestartRequested) остаётся немедленным.
                 if (item.IsPluginNode &&
                     item.Current is not null && i < item.Current.Instances.Count &&
-                    item.Current.Instances[i] is ProcessBridgePlugin hung &&
+                    item.Current.Instances[i] is IPluginProcessInfo hung &&
                     hung.NeedsRestart &&
                     !hung.ForceRestartRequested &&
                     hung.ChildPhysicallyAlive)
                 {
-                    ScheduleRetry(item.Id, i, slow: true);
+                    // Х-волна: зависание в process() (ребёнок жив, heartbeat
+                    // молчит) считаем по сигнатуре ЭКЗЕМПЛЯРА: слот могли
+                    // сменить, пока он висел.
+                    var signature = i < item.Current.Signatures.Length
+                        ? item.Current.Signatures[i]
+                        : next.Signatures[i];
+                    if (_quarantine.RegisterHang(signature))
+                    {
+                        // Порог достигнут: ретрай бессмыслен, слот отключён
+                        // до ручного сброса («Перезапустить»/смена слота).
+                        _retries.TryRemove((item.Id, i), out _);
+                        if (signature == next.Signatures[i])
+                        {
+                            next.SlotErrors[i] = QuarantineMessage(signature);
+                            next.Errors.Add(
+                                $"«{item.Slots[i].Name}» ({item.Slots[i].Path}): {next.SlotErrors[i]}");
+                        }
+                    }
+                    else
+                    {
+                        ScheduleRetry(item.Id, i, slow: true);
+                    }
+
                     next.Instances.Add(null);
                     continue;
                 }
