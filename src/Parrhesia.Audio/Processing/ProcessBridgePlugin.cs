@@ -35,6 +35,12 @@ public sealed class ProcessBridgePlugin : IAudioPlugin, IPluginProcessInfo
     private bool _disposed;
     private long _drops;
 
+    /// <summary>Код выхода последнего ребёнка, умершего при загрузке (0 — не было/неизвестно).</summary>
+    private int _lastExitCode;
+
+    /// <summary>1 — последний отказ загрузки был ядовитым (timeout или аномальная смерть).</summary>
+    private int _lastFailurePoisonous;
+
     private ProcessBridgePlugin(Guid nodeId, PluginSlot slot)
     {
         _nodeId = nodeId;
@@ -163,6 +169,21 @@ public sealed class ProcessBridgePlugin : IAudioPlugin, IPluginProcessInfo
 
     /// <summary>Ручной рестарт (кнопка «Перезапустить») — обязан быть немедленным.</summary>
     public bool ForceRestartRequested => Volatile.Read(ref _forcedRestart) != 0;
+
+    /// <summary>
+    /// Код выхода последнего ребёнка-исполнителя, умершего при загрузке
+    /// (0 — не было/неизвестно). Диагностика; менеджер получает код и из
+    /// исключения (<see cref="PluginProcessCrashException.ExitCode"/>).
+    /// </summary>
+    public int LastExitCode => Volatile.Read(ref _lastExitCode);
+
+    /// <summary>
+    /// Последний отказ загрузки был ядовитым: spawn-timeout или аномальная
+    /// смерть ребёнка (ненулевой код, кроме штатного
+    /// <see cref="PluginHostExitCodes.LoadFailed"/>). Ошибки окружения и
+    /// штатный graceful-отказ сюда не входят.
+    /// </summary>
+    public bool LastFailurePoisonous => Volatile.Read(ref _lastFailurePoisonous) != 0;
 
     /// <summary>Принудительный рестарт: следующая сверка менеджера заменит исполнителя.</summary>
     public void ForceRestart() => Interlocked.Exchange(ref _forcedRestart, 1);
@@ -416,6 +437,8 @@ public sealed class ProcessBridgePlugin : IAudioPlugin, IPluginProcessInfo
 
         _host = new PluginBridge.HostSide(_nodeId, maxBlockFrames);
         _maxBlockFrames = maxBlockFrames;
+        Volatile.Write(ref _lastExitCode, 0);
+        Volatile.Write(ref _lastFailurePoisonous, 0);
 
         var specPath = Path.Combine(Path.GetTempPath(), $"parrhesia-node-{_nodeId:N}.json");
         File.WriteAllText(specPath, JsonSerializer.Serialize(new PluginNodeSpec
@@ -455,15 +478,32 @@ public sealed class ProcessBridgePlugin : IAudioPlugin, IPluginProcessInfo
             {
                 if (_child.HasExited)
                 {
-                    var detail = DescribeExit(_child.ExitCode, stdout, stderr);
+                    var exitCode = ReadExitCode(_child);
+                    var detail = DescribeExit(exitCode, stdout, stderr);
                     TearDown();
-                    throw new PluginLoadException(
-                        $"исполнитель умер при загрузке «{_slot.Name}» ({_slot.Path}): {detail}");
+                    Volatile.Write(ref _lastExitCode, exitCode);
+
+                    // Штатный graceful-отказ загрузки (исполнитель поймал
+                    // исключение и вышел с кодом LoadFailed): это ошибка
+                    // окружения/модуля, а не смерть процесса — без карантина.
+                    if (exitCode is 0 or PluginHostExitCodes.LoadFailed)
+                    {
+                        throw new PluginLoadException(
+                            $"исполнитель не смог загрузить «{_slot.Name}» ({_slot.Path}) " +
+                            $"(exit={exitCode}): {detail}");
+                    }
+
+                    Volatile.Write(ref _lastFailurePoisonous, 1);
+                    throw new PluginProcessCrashException(
+                        $"исполнитель умер при загрузке «{_slot.Name}» ({_slot.Path}) " +
+                        $"(exit=0x{exitCode:X8}): {detail}",
+                        exitCode);
                 }
 
                 if (Environment.TickCount64 >= deadline)
                 {
                     TearDown();
+                    Volatile.Write(ref _lastFailurePoisonous, 1);
                     throw new PluginSpawnTimeoutException(
                         $"исполнитель не готов за {SpawnTimeout.TotalSeconds:0.#} с «{_slot.Name}» ({_slot.Path})");
                 }
@@ -497,6 +537,23 @@ public sealed class ProcessBridgePlugin : IAudioPlugin, IPluginProcessInfo
         _drops = 0;
         _pendingState = null;
         _ready = true;
+    }
+
+    /// <summary>Код выхода завершившегося ребёнка (0 — если прочитать нельзя).</summary>
+    private static int ReadExitCode(Process child)
+    {
+        try
+        {
+            return child.ExitCode;
+        }
+        catch (InvalidOperationException)
+        {
+            return 0; // процесс не ассоциирован/уже освобождён
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return 0; // нет доступа
+        }
     }
 
     private static string DescribeExit(
