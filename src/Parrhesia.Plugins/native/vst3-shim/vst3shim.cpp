@@ -624,9 +624,17 @@ int __cdecl Pv3Prepare (void* raw, double sampleRate, int maxBlockFrames, int ch
     // ВАЖНО: указатели каналов НЕ трогаем — HostProcessData владеет своими
     // буферами и освобождает их через delete[] (правка указателей = крэш
     // в unprepare). Работаем с его планарными буферами напрямую.
-    if (instance->processData.numInputs < 1 || instance->processData.inputs[0].numChannels < channels)
+    if (instance->processData.numInputs < 1)
     {
-        return Fail ("Нет главной входной аудио-шины");
+        // Инструмент (синтезатор): у него нет входной аудио-шины, а мост
+        // рассчитан на эффект-вставку. Отдельное сообщение, чтобы отказ
+        // не выглядел поломкой модуля.
+        return Fail ("плагин-инструмент без аудио-входа не поддерживается");
+    }
+
+    if (instance->processData.inputs[0].numChannels < channels)
+    {
+        return Fail ("Нет главной входной аудио-шины (нужен стерео-вход)");
     }
 
     if (instance->processData.numOutputs < 1 || instance->processData.outputs[0].numChannels < channels)

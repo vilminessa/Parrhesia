@@ -83,7 +83,7 @@ internal static class PluginHostMode
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"--plugin-host: {ex.Message}");
-                Environment.Exit(3);
+                Environment.Exit(PluginHostExitCodes.LoadFailed);
             }
         });
     }

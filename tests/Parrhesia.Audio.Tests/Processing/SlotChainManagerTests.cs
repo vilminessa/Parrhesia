@@ -661,7 +661,7 @@ public class SlotChainManagerTests
         using var manager = new SlotChainManager(graph, processor, bridgeFactory: (_, slot) => factory.Create(slot));
 
         var slot = new PluginSlot { Path = "вис.vst3", PluginId = "v", Name = "Вис" };
-        for (var round = 0; round < PluginQuarantinePolicy.HangThreshold; round++)
+        for (var round = 0; round < PluginQuarantinePolicy.FailureThreshold; round++)
         {
             graph.AddSlot(node.Id, slot);
             await manager.SyncTask; // спавн
@@ -670,7 +670,7 @@ public class SlotChainManagerTests
 
             Assert.Equal(round + 1, factory.Created);
 
-            if (round < PluginQuarantinePolicy.HangThreshold - 1)
+            if (round < PluginQuarantinePolicy.FailureThreshold - 1)
             {
                 // Снять слот: его slow-бэкофф уходит с ключами (в проде ждали бы5 мин).
                 graph.RemoveSlot(node.Id, 0);
@@ -683,7 +683,7 @@ public class SlotChainManagerTests
         await manager.SyncTask;
         manager.QueueSync();
         await manager.SyncTask;
-        Assert.Equal(PluginQuarantinePolicy.HangThreshold, factory.Created);
+        Assert.Equal(PluginQuarantinePolicy.FailureThreshold, factory.Created);
 
         var status = manager.GetPluginStatus(node.Id);
         Assert.NotNull(status);
@@ -694,7 +694,57 @@ public class SlotChainManagerTests
         // «⟳» снимает карантин: немедленный спавн.
         manager.RestartPluginSlot(node.Id, 0);
         await manager.SyncTask;
-        Assert.Equal(PluginQuarantinePolicy.HangThreshold + 1, factory.Created);
+        Assert.Equal(PluginQuarantinePolicy.FailureThreshold + 1, factory.Created);
+    }
+
+    [Fact]
+    public async Task CrashOnSpawn_QuarantinesModule_NoSpawnUntilRestart()
+    {
+        // Контейнмент: модуль, который при КАЖДОМ спавне аварийно умирает
+        // (AV, exit=0xC0000005), после 3 отказов подряд не спавнится вовсе;
+        // статус объясняет причину с кодом выхода, «⟳» снимает карантин.
+        var (graph, _, node, _) = BuildGraph();
+        using var processor = new GraphProcessor(graph);
+        var attempts = 0;
+        using var manager = new SlotChainManager(graph, processor, bridgeFactory: (_, _) =>
+        {
+            attempts++;
+            throw new PluginProcessCrashException(
+                "исполнитель умер при загрузке «Яд» (exit=0xC0000005)",
+                unchecked((int)0xC0000005));
+        });
+
+        var slot = new PluginSlot { Path = "яд.vst3", PluginId = "y", Name = "Яд" };
+        for (var round = 0; round < PluginQuarantinePolicy.FailureThreshold; round++)
+        {
+            graph.AddSlot(node.Id, slot);
+            await manager.SyncTask;
+            Assert.Equal(round + 1, attempts);
+
+            if (round < PluginQuarantinePolicy.FailureThreshold - 1)
+            {
+                graph.RemoveSlot(node.Id, 0);
+                await manager.SyncTask; // ключи бэкоффа уходят вместе со слотом
+            }
+        }
+
+        // Карантин: новые синхронизации фабрику не зовут.
+        manager.QueueSync();
+        await manager.SyncTask;
+        manager.QueueSync();
+        await manager.SyncTask;
+        Assert.Equal(PluginQuarantinePolicy.FailureThreshold, attempts);
+
+        var status = manager.GetPluginStatus(node.Id);
+        Assert.NotNull(status);
+        Assert.False(status!.Loaded);
+        Assert.Contains(status.Errors, e => e.Contains("аварийно") && e.Contains("exit=0x"));
+        Assert.Contains("аварийно", status.Slots[0].Error!);
+
+        // «⟳» снимает карантин: немедленная новая попытка.
+        manager.RestartPluginSlot(node.Id, 0);
+        await manager.SyncTask;
+        Assert.Equal(PluginQuarantinePolicy.FailureThreshold + 1, attempts);
     }
 
     private static (AudioGraph Graph, AudioNode Source, AudioNode Node, AudioNode Sink) BuildGraph()
