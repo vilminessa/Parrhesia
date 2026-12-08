@@ -1,18 +1,46 @@
 # Publishes Parrhesia as a runnable folder (Release, framework-dependent by default).
+# Version comes from the VERSION file in the repository root unless -Version is given.
 # Usage:
-#   ./scripts/publish.ps1 -Version 0.9.0              # folder + zip
-#   ./scripts/publish.ps1 -Version 0.9.0 -SelfContained
+#   ./scripts/publish.ps1                  # folder + zip, version from VERSION
+#   ./scripts/publish.ps1 -SelfContained   # self-contained publish
+#   ./scripts/publish.ps1 -Version 0.2.0   # explicit version override
+#   ./scripts/publish.ps1 -ResolveVersion  # print the effective version and exit
 param(
-    [Parameter(Mandatory = $true)]
     [string]$Version,
 
     [switch]$SelfContained,
 
-    [string]$Output = "artifacts/publish"
+    [string]$Output = "artifacts/publish",
+
+    [switch]$ResolveVersion
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+
+function Get-RepoVersion {
+    $file = Join-Path $root "VERSION"
+    if (-not (Test-Path $file)) {
+        throw "VERSION file not found: $file (pass -Version explicitly)"
+    }
+    $value = (Get-Content -Path $file -Raw).Trim()
+    if ($value -notmatch '^\d+\.\d+\.\d+$') {
+        throw "Invalid version '$value' in $file - expected MAJOR.MINOR.PATCH"
+    }
+    return $value
+}
+
+if (-not $Version) {
+    $Version = Get-RepoVersion
+} elseif ($Version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "Invalid -Version '$Version' - expected MAJOR.MINOR.PATCH"
+}
+
+if ($ResolveVersion) {
+    Write-Output $Version
+    return
+}
+
 $project = Join-Path $root "src\Parrhesia.App\Parrhesia.App.csproj"
 $out = Join-Path $root $Output
 

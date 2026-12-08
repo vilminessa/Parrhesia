@@ -1,9 +1,20 @@
 ﻿; ============================================================
 ; Parrhesia — инсталлятор приложения + виртуального аудио-драйвера (Ф5)
 ; Собирается: installer\build.bat (publish приложения + ISCC).
+; Версия: единый источник — ..\VERSION в корне репозитория (ISPP умеет
+; читать файлы через FileOpen/FileRead), фолбэк — FallbackVersion ниже.
 ; ============================================================
+#define VersionFile "..\VERSION"
+#define FallbackVersion "0.2.0"
+#if FileExists(VersionFile)
+  #define VersionHandle FileOpen(VersionFile)
+  #if VersionHandle
+    #define MyAppVersion Trim(FileRead(VersionHandle))
+    #define VersionClose FileClose(VersionHandle)
+  #endif
+#endif
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion FallbackVersion
 #endif
 
 [Setup]
