@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using Parrhesia.Audio.Effects;
 using Parrhesia.Core.Graph;
 using Parrhesia.Plugins;
 
@@ -29,6 +30,9 @@ public sealed class GraphProcessor : IDisposable
 
     /// <summary>Активные цепочки плагинов по узлам (см. SetSlotChain).</summary>
     private readonly ConcurrentDictionary<Guid, SlotChainHolder> _slotChains = [];
+
+    /// <summary>Собственные эффекторы пульта по узлам (см. SetFxChain).</summary>
+    private readonly ConcurrentDictionary<Guid, FxProcessor> _fxChains = [];
 
     /// <summary>Компенсирующие задержки на ребрах (параллельные ветки).</summary>
     private readonly ConcurrentDictionary<(Guid From, Guid To), EdgeDelayLine> _edgeDelays = [];
@@ -103,6 +107,33 @@ public sealed class GraphProcessor : IDisposable
         }
 
         holder.Plugins = chain;
+    }
+
+    /// <summary>Число каналов блока (формат движка) — нужно DSP-цепочкам.</summary>
+    public int Channels => _channels;
+
+    /// <summary>
+    /// Текущий опубликованный снимок графа (неизменяемый). Читатели с других
+    /// потоков (FxChainManager в фоновом рестарте) обязаны брать модель отсюда,
+    /// а не из живого <see cref="AudioGraph"/>.
+    /// </summary>
+    internal GraphSnapshot CurrentSnapshot => Volatile.Read(ref _snapshot);
+
+    /// <summary>
+    /// Атомарно публикует цепочку собственных эффекторов узла (null — снять).
+    /// RT-поток берёт ссылку из словаря на блоке; Configure внутри процессора
+    /// подменяет только настройки, поэтому состояние фильтров сохраняется.
+    /// </summary>
+    public void SetFxChain(Guid nodeId, FxProcessor? chain)
+    {
+        if (chain is null)
+        {
+            _fxChains.TryRemove(nodeId, out _);
+        }
+        else
+        {
+            _fxChains[nodeId] = chain;
+        }
     }
 
     /// <summary>Число завершённых RT-блоков (PullCount): якорь для пауз цепочек.</summary>
@@ -350,7 +381,22 @@ public sealed class GraphProcessor : IDisposable
             span.Clear();
         }
 
+        // Собственные эффекторы пульта: после входа, до гейна/метра.
+        ProcessFx(node, span, samples);
+
         ApplyNodeStage(node, span);
+    }
+
+    /// <summary>
+    /// Собственные эффекторы пульта (DSP-цепочка узла): после входов/слотов,
+    /// до гейна и метра. Обход узла (Bypassed) пропускает обработку.
+    /// </summary>
+    private void ProcessFx(NodeInfo node, Span<float> span, int samples)
+    {
+        if (!node.Bypassed && _fxChains.TryGetValue(node.Id, out var fx))
+        {
+            fx.Process(span, samples / _channels);
+        }
     }
 
     private void ProcessSumming(NodeInfo node, GraphSnapshot snapshot, int samples)
@@ -411,6 +457,9 @@ public sealed class GraphProcessor : IDisposable
                 }
             }
         }
+
+        // Собственные эффекторы пульта: после слотов, до гейна/метра.
+        ProcessFx(node, span, samples);
 
         ApplyNodeStage(node, span);
     }

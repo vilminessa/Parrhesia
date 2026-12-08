@@ -58,6 +58,7 @@ internal static class UndoService
             groupId,
             node.FxExpanded,
             node.FxEnabled.ToDictionary(static kv => kv.Key, static kv => kv.Value),
+            node.FxParams.ToDictionary(static kv => kv.Key, static kv => kv.Value),
             [.. node.Slots.Select(ToSnapshot)],
             routes);
 
@@ -168,6 +169,11 @@ internal static class UndoService
             graph.SetNodeFx(node.Id, fx, on);
         }
 
+        foreach (var (key, value) in snapshot.FxParams)
+        {
+            graph.SetNodeFxParam(node.Id, key, value);
+        }
+
         foreach (var slot in snapshot.Slots)
         {
             graph.AddSlot(node.Id, new PluginSlot
@@ -255,6 +261,7 @@ internal static class UndoService
         string? GroupId,
         bool? FxExpanded,
         IReadOnlyDictionary<string, bool> Fx,
+        IReadOnlyDictionary<string, float> FxParams,
         IReadOnlyList<SlotSnapshot> Slots,
         IReadOnlyList<RouteSnapshot> Routes);
 

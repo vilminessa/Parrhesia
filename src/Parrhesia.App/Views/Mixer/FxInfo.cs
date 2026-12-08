@@ -1,3 +1,5 @@
+using Parrhesia.Audio.Effects;
+
 namespace Parrhesia.App.Views.Mixer;
 
 /// <summary>
@@ -7,10 +9,10 @@ namespace Parrhesia.App.Views.Mixer;
 /// </summary>
 public static class FxInfo
 {
-    public const string Eq = "eq";
-    public const string Comp = "comp";
-    public const string Gate = "gate";
-    public const string Denoise = "denoise";
+    public const string Eq = FxIds.Eq;
+    public const string Comp = FxIds.Comp;
+    public const string Gate = FxIds.Gate;
+    public const string Denoise = FxIds.Denoise;
 
     /// <summary>Порядок отображения в колонке: (id, подпись на чипе).</summary>
     public static readonly (string Id, string Chip)[] All =

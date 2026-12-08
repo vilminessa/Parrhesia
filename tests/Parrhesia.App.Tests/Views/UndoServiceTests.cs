@@ -80,6 +80,26 @@ public class UndoServiceTests
     }
 
     [Fact]
+    public void Undo_RestoresFxParams()
+    {
+        var graph = new AudioGraph();
+        var node = graph.AddNode("Компрессор", NodeKind.Plugin);
+        graph.SetNodeFx(node.Id, "comp", true);
+        graph.SetNodeFxParam(node.Id, "comp.threshold", -27.5f);
+        graph.SetNodeFxParam(node.Id, "comp.ratio", 6f);
+
+        UndoService.StoreDeletedNode(graph, node.Id);
+        Assert.True(graph.RemoveNode(node.Id));
+
+        Assert.True(UndoService.TryUndo(graph));
+
+        var restored = Assert.Single(graph.Nodes);
+        Assert.True(restored.FxEnabled["comp"]);
+        Assert.Equal(-27.5f, restored.FxParams["comp.threshold"]);
+        Assert.Equal(6f, restored.FxParams["comp.ratio"]);
+    }
+
+    [Fact]
     public void Undo_EmptyBuffer_ReturnsFalse()
     {
         Assert.False(UndoService.TryUndo(new AudioGraph()));
