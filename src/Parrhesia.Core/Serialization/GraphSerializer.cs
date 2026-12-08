@@ -16,6 +16,9 @@ public static class GraphSerializer
     /// (слоты отсутствуют → пустые цепочки).</summary>
     public const int CurrentVersion = 3;
 
+    /// <summary>Предел числа параметров эффекторов у узла (каталог волны К намного меньше).</summary>
+    private const int MaxFxParams = 64;
+
     private static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,
@@ -53,6 +56,7 @@ public static class GraphSerializer
                 GraphWidth = n.GraphWidth,
                 GraphHeight = n.GraphHeight,
                 Fx = n.FxEnabled.Count > 0 ? n.FxEnabled : null,
+                FxParams = n.FxParams.Count > 0 ? n.FxParams : null,
                 FxExpanded = n.FxExpanded,
                 Slots = n.Slots.Count > 0
                     ? n.Slots.Select(s => new SlotDocument
@@ -173,6 +177,15 @@ public static class GraphSerializer
             node.GraphWidth = nodeDocument.GraphWidth;
             node.GraphHeight = nodeDocument.GraphHeight;
             node.FxEnabled = nodeDocument.Fx ?? [];
+
+            // Нечисловые значения и мусорные ключи не переживают загрузку:
+            // иначе DSP получил бы NaN, а автосейв упал бы на сериализации.
+            node.FxParams = nodeDocument.FxParams is null
+                ? []
+                : nodeDocument.FxParams
+                    .Where(static kv => !string.IsNullOrWhiteSpace(kv.Key) && float.IsFinite(kv.Value))
+                    .ToDictionary(static kv => kv.Key, static kv => kv.Value);
+
             node.FxExpanded = nodeDocument.FxExpanded;
 
             if (nodeDocument.Slots is { Count: > 0 })
@@ -308,6 +321,11 @@ public static class GraphSerializer
             return $"Узел «{document.Name}»: недопустимый гейн {document.Gain}.";
         }
 
+        if (document.FxParams is { Count: > MaxFxParams })
+        {
+            return $"Узел «{document.Name}»: слишком много параметров эффекторов ({document.FxParams.Count} > {MaxFxParams}).";
+        }
+
         if (document.X is { } x && !double.IsFinite(x))
         {
             return $"Узел «{document.Name}»: недопустимая координата X.";
@@ -427,6 +445,10 @@ public static class GraphSerializer
 
         /// <summary>Состояния эффекторов пульта (id → включён); null — ничего не включено.</summary>
         public Dictionary<string, bool>? Fx { get; set; }
+
+        /// <summary>Параметры эффекторов пульта (плоский ключ каталога → значение);
+        /// null — все дефолты.</summary>
+        public Dictionary<string, float>? FxParams { get; set; }
 
         /// <summary>Колонка эффектов открыта; null/false — обычный пульт.</summary>
         public bool? FxExpanded { get; set; }

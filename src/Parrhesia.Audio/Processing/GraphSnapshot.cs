@@ -32,6 +32,10 @@ internal sealed class GraphSnapshot
                 graph.IsEffectivelyMuted(n),
                 n.Bypassed,
                 n.ChannelCount,
+                // Копии словарей эффекторов: снимок неизменяем, фоновый Sync
+                // (старт/рестарт движка) не гоняется с UI-правками модели.
+                new Dictionary<string, bool>(n.FxEnabled),
+                new Dictionary<string, float>(n.FxParams),
                 ChainLatency: Math.Max(0, chainLatency?.Invoke(n.Id) ?? 0)))
             .ToArray();
         var edges = graph.Routes
@@ -170,6 +174,8 @@ internal sealed record NodeInfo(
     bool Muted,
     bool Bypassed,
     int ChannelCount,
+    IReadOnlyDictionary<string, bool> FxEnabled,
+    IReadOnlyDictionary<string, float> FxParams,
     int ChainLatency = 0,
     int InLatency = 0);
 

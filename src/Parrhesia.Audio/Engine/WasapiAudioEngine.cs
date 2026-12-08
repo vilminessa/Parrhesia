@@ -4,6 +4,7 @@ using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using Parrhesia.Audio.Buffers;
 using Parrhesia.Audio.Devices;
+using Parrhesia.Audio.Effects;
 using Parrhesia.Audio.Processing;
 using Parrhesia.Core.Graph;
 using Parrhesia.Plugins;
@@ -35,6 +36,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
     private readonly AudioGraph _graph;
     private readonly GraphProcessor _processor;
     private readonly SlotChainManager _slotChains;
+    private readonly FxChainManager _fxChains;
     private readonly IDeviceService _deviceService;
     private readonly MMDeviceEnumerator _enumerator = new();
     private readonly object _gate = new();
@@ -94,6 +96,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
         _deviceService = deviceService ?? throw new ArgumentNullException(nameof(deviceService));
         _processor = new GraphProcessor(graph);
         _slotChains = new SlotChainManager(graph, _processor);
+        _fxChains = new FxChainManager(graph, _processor);
 
         _graph.Changed += OnGraphChanged;
         _deviceService.DevicesChanged += OnDevicesChanged;
@@ -168,8 +171,10 @@ public sealed class WasapiAudioEngine : IAudioEngine
             _graph.Changed -= OnGraphChanged;
             _deviceService.DevicesChanged -= OnDevicesChanged;
             Cleanup();
-            _processor.Dispose();
+            // Порядок: сначала менеджеры (их Dispose пишет в процессор), потом он сам.
+            _fxChains.Dispose();
             _slotChains.Dispose();
+            _processor.Dispose();
             _enumerator.Dispose();
         }
     }
@@ -392,6 +397,9 @@ public sealed class WasapiAudioEngine : IAudioEngine
             // Цепочки слотов: загрузка/подготовка плагинов под формат движка
             // (max-блок100 мс — больше обоих путей вывода: player50 мс, помпа10 мс).
             _slotChains.Prepare(engineFormat.SampleRate, engineFormat.SampleRate / 10, engineFormat.Channels);
+
+            // Собственные DSP-эффекторы: коэффициенты зависят от частоты движка.
+            _fxChains.SetSampleRate(engineFormat.SampleRate);
 
             var sinkRenderIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var sink in opened)

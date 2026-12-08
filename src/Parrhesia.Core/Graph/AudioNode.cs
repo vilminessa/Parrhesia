@@ -87,6 +87,15 @@ public sealed class AudioNode
     public Dictionary<string, bool> FxEnabled { get; internal set; } = [];
 
     /// <summary>
+    /// Параметры эффекторов пульта плоскими ключами ("eq.0.freq",
+    /// "comp.threshold"). Каталог ключей, дефолтов и диапазонов живёт в
+    /// аудио-слое (Parrhesia.Audio.Effects.FxParamCatalog), подписи для UI
+    /// потребляет App. Отсутствие ключа = дефолт каталога. Мутации — через
+    /// <see cref="AudioGraph.SetNodeFxParam"/>.
+    /// </summary>
+    public Dictionary<string, float> FxParams { get; internal set; } = [];
+
+    /// <summary>
     /// Колонка эффектов пульта открыта (продвинутый вид карточки, L-волна).
     /// Режим живёт в узле (как высота) — у каждого пульта свой; null/выкл =
     /// обычный пульт112px.

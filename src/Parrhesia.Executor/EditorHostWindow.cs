@@ -83,8 +83,11 @@ internal sealed class EditorHostWindow : Window
             return;
         }
 
-        Width = width + 26;
-        Height = height + 66;
+        // Плагин отдаёт размер контента в пикселях; Width/Height окна WPF — в DIP.
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var (dipWidth, dipHeight) = EditorSize.ToDip(width, height, dpi.DpiScaleX, dpi.DpiScaleY);
+        Width = dipWidth + 26;
+        Height = dipHeight + 66;
     }
 
     private void OnClosed(object? sender, EventArgs e)

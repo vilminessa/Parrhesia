@@ -838,9 +838,9 @@ public sealed class AudioGraph
     }
 
     /// <summary>
-    /// Включает/выключает эффектор пульта (id см. FxInfo). Поднимает
-    /// <see cref="GraphChangeKind.NodeChanged"/>: UI обновит чипы, движок
-    /// применит, когда эффекты заработают; автосейв сохранит профиль.
+    /// Включает/выключает эффектор пульта (id: "eq", "comp", "gate", "denoise").
+    /// Поднимает <see cref="GraphChangeKind.NodeChanged"/>: UI обновит чипы,
+    /// движок применит цепочку, автосейв сохранит профиль.
     /// </summary>
     public void SetNodeFx(Guid id, string fx, bool enabled)
     {
@@ -853,6 +853,33 @@ public sealed class AudioGraph
         }
 
         node.FxEnabled[fx] = enabled;
+        Raise(GraphChangeKind.NodeChanged, node: node);
+    }
+
+    /// <summary>
+    /// Задаёт параметр эффектора пульта (плоский ключ каталога, см.
+    /// FxParamCatalog). Поднимает <see cref="GraphChangeKind.NodeChanged"/>
+    /// только при реальном изменении: UI, движок и автосейв видят одну правку.
+    /// </summary>
+    public void SetNodeFxParam(Guid id, string key, float value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        if (!float.IsFinite(value))
+        {
+            // NaN/±∞ не переживут JSON автосейва и отравят DSP.
+            throw new ArgumentOutOfRangeException(
+                nameof(value),
+                value,
+                "Значение параметра эффектора должно быть конечным числом.");
+        }
+
+        var node = FindNode(id) ?? throw new ArgumentException($"Узел {id:N} не найден.", nameof(id));
+        if (node.FxParams.TryGetValue(key, out var current) && current.Equals(value))
+        {
+            return;
+        }
+
+        node.FxParams[key] = value;
         Raise(GraphChangeKind.NodeChanged, node: node);
     }
 
@@ -905,6 +932,7 @@ public sealed class AudioGraph
                 Y = node.Y,
                 StripHeight = node.StripHeight,
                 FxEnabled = new Dictionary<string, bool>(node.FxEnabled),
+                FxParams = new Dictionary<string, float>(node.FxParams),
                 FxExpanded = node.FxExpanded,
             };
             copy.SlotsInternal.AddRange(node.SlotsInternal);
